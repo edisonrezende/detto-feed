@@ -1,0 +1,65 @@
+name: Sincronizar modelos e notas de versão
+
+# Todo dia traz a lista de modelos de IA e as notas de versão do OpenMausBot
+# (Apache-2.0), troca a marca para Detto e publica aqui. Os avisos
+# (announcements.json) são do Detto e não são sincronizados.
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Baixar da origem
+        run: |
+          origem="$RUNNER_TEMP/origem"
+          base=https://raw.githubusercontent.com/milind-soni/OpenMausBot/main
+          mkdir -p "$origem/announcements" "$origem/server/model-manifest"
+          curl -fsSL "$base/announcements/releases.json" -o "$origem/announcements/releases.json"
+          curl -fsSL "$base/announcements/releases.schema.json" -o "$origem/announcements/releases.schema.json"
+          curl -fsSL "$base/server/model-manifest/model-manifest.json" -o "$origem/server/model-manifest/model-manifest.json"
+
+      - name: Trocar a marca
+        run: node .github/detto/rebrand.mjs "$RUNNER_TEMP/origem"
+
+      - name: Conferir os arquivos
+        run: |
+          node -e '
+            const fs = require("fs");
+            const dir = process.argv[1];
+            const releases = JSON.parse(fs.readFileSync(dir + "/announcements/releases.json", "utf8"));
+            const models = JSON.parse(fs.readFileSync(dir + "/server/model-manifest/model-manifest.json", "utf8"));
+            if (!Array.isArray(releases.releases) || !releases.releases.length) throw new Error("notas de versão vazias");
+            if (!models.engines || !Object.keys(models.engines).length) throw new Error("lista de modelos vazia");
+            console.log(releases.releases.length + " versões, " + Object.keys(models.engines).length + " motores");
+          ' "$RUNNER_TEMP/origem"
+
+      - name: Copiar para cá
+        run: cp -r "$RUNNER_TEMP/origem/." ./
+
+      - name: Publicar
+        run: |
+          git config user.name "detto-sync"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nada novo."
+            exit 0
+          fi
+          git commit -m "Modelos e notas de versão sincronizados com a origem"
+          git push
